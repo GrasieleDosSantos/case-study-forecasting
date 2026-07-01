@@ -2,6 +2,7 @@ import json
 import numpy as np
 import pandas as pd
 from datetime import datetime
+from typing import List, Tuple
 from configs import get_timezone, get_path, get_target
 
 get_timezone()
@@ -11,11 +12,17 @@ TOP_N_BRANDS = 10
 TRAIN_QUANTILE = 0.8
 
 
-def get_dataset():
+def get_dataset() -> pd.DataFrame:
+    """Load the raw dataset from the configured path."""
     return pd.read_csv(get_path())
 
 
-def group_rare_brands(df, top_n=TOP_N_BRANDS):
+def group_rare_brands(df: pd.DataFrame, top_n: int = TOP_N_BRANDS) -> Tuple[pd.DataFrame, List[str]]:
+    """Replace brands outside the top N most frequent with 'Other'.
+
+    Returns the modified DataFrame and the list of top brand names,
+    which must be saved and reused at inference time to ensure consistent encoding.
+    """
     top_brands = df['DES_MARCA_MATERIAL'].value_counts().nlargest(top_n).index.tolist()
     df['DES_MARCA_MATERIAL'] = df['DES_MARCA_MATERIAL'].where(
         df['DES_MARCA_MATERIAL'].isin(top_brands), 'Other'
@@ -23,7 +30,8 @@ def group_rare_brands(df, top_n=TOP_N_BRANDS):
     return df, top_brands
 
 
-def handle_missing_values(df):
+def handle_missing_values(df: pd.DataFrame) -> pd.DataFrame:
+    """Drop columns with more than 40% missing values, then drop remaining null rows."""
     for col in df.columns:
         if df[col].isna().sum() / len(df) > 0.4:
             df.drop(col, axis=1, inplace=True)
@@ -31,7 +39,12 @@ def handle_missing_values(df):
     return df
 
 
-def aggregate_by_material_cycle(df):
+def aggregate_by_material_cycle(df: pd.DataFrame) -> pd.DataFrame:
+    """Aggregate raw rows to one row per (COD_MATERIAL, COD_CICLO).
+
+    QT_VENDA is summed; VL_PRECO is averaged; all flag and category columns
+    take the first value within the group (they are cycle-level constants).
+    """
     return (
         df
         .groupby(['COD_MATERIAL', 'COD_CICLO'], as_index=False)
@@ -50,19 +63,31 @@ def aggregate_by_material_cycle(df):
     )
 
 
-def add_lag_features(df, lags=LAGS):
+def add_lag_features(df: pd.DataFrame, lags: List[int] = LAGS) -> pd.DataFrame:
+    """Add lagged QT_VENDA features per material to provide temporal context to XGBoost."""
     for lag in lags:
         df[f'QT_VENDA_lag{lag}'] = df.groupby('COD_MATERIAL')['QT_VENDA'].shift(lag)
     return df
 
 
-def encode_categoricals(df):
+def encode_categoricals(df: pd.DataFrame) -> pd.DataFrame:
+    """One-hot encode DES_CATEGORIA_MATERIAL and DES_MARCA_MATERIAL."""
     return pd.get_dummies(
         df, columns=['DES_CATEGORIA_MATERIAL', 'DES_MARCA_MATERIAL'], drop_first=True
     )
 
 
-def split_by_cycle(df, target, quantile=TRAIN_QUANTILE):
+def split_by_cycle(
+    df: pd.DataFrame,
+    target: str,
+    quantile: float = TRAIN_QUANTILE,
+) -> Tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Series, List[str]]:
+    """Split the dataset into train and test using a cycle-aligned cutoff.
+
+    All rows whose COD_CICLO is at or below the given quantile go to train;
+    the rest go to test. This mirrors the temporal structure used in the
+    ARIMA cross-validation and avoids leaking future cycles into training.
+    """
     cutoff = df['COD_CICLO'].quantile(quantile, interpolation='lower')
     train_mask = df['COD_CICLO'] <= cutoff
     test_mask = df['COD_CICLO'] > cutoff
@@ -74,7 +99,8 @@ def split_by_cycle(df, target, quantile=TRAIN_QUANTILE):
     return X_train, X_test, y_train, y_test, feature_cols
 
 
-def main():
+def main() -> None:
+    """Run the full preprocessing pipeline and save all outputs to data/."""
     print(f'Started preprocess step at {datetime.now().strftime("%H:%M:%S")}')
 
     df = get_dataset()

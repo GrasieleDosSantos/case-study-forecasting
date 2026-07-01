@@ -2,6 +2,7 @@ import pickle
 import numpy as np
 import pandas as pd
 from datetime import datetime
+from typing import Tuple, Dict
 from sklearn.metrics import mean_absolute_error, mean_absolute_percentage_error, mean_squared_error
 import xgboost as xgb
 from configs import get_timezone, get_target
@@ -9,13 +10,20 @@ from configs import get_timezone, get_target
 get_timezone()
 
 
-def get_sets(split):
+def get_sets(split: str) -> Tuple[pd.DataFrame, pd.Series]:
+    """Load feature matrix and target series for the given split (train or test)."""
     X = pd.read_csv(f'data/{split}.csv')
     y = pd.read_csv(f'data/y_{split}.csv').squeeze()
     return X, y
 
 
-def train_model(X_train, y_train, X_test, y_test):
+def train_model(
+    X_train: pd.DataFrame,
+    y_train: pd.Series,
+    X_test: pd.DataFrame,
+    y_test: pd.Series,
+) -> xgb.Booster:
+    """Train an XGBoost regressor with early stopping evaluated on the test set."""
     params = {'max_depth': 8, 'booster': 'gbtree', 'eta': 0.1, 'objective': 'reg:squarederror'}
     dtrain = xgb.DMatrix(X_train, y_train)
     dtest = xgb.DMatrix(X_test, y_test)
@@ -29,7 +37,12 @@ def train_model(X_train, y_train, X_test, y_test):
     return model
 
 
-def evaluate_model(model, X_test, y_test):
+def evaluate_model(
+    model: xgb.Booster,
+    X_test: pd.DataFrame,
+    y_test: pd.Series,
+) -> Tuple[Dict[str, float], np.ndarray]:
+    """Compute RMSE, MAE, MAPE and SMAPE for the model predictions on the test set."""
     preds = model.predict(xgb.DMatrix(X_test))
     y = y_test.values
     rmse = np.sqrt(mean_squared_error(y, preds))
@@ -39,7 +52,8 @@ def evaluate_model(model, X_test, y_test):
     return {'rmse': rmse, 'mae': mae, 'mape': mape, 'smape': smape}, preds
 
 
-def main():
+def main() -> None:
+    """Train the XGBoost model, evaluate it, and serialize it to model.pkl."""
     print(f'Started train step at {datetime.now().strftime("%H:%M:%S")}')
 
     print('Reading train and test sets')

@@ -1,8 +1,8 @@
 import json
 import pickle
+from typing import List
 import numpy as np
 import pandas as pd
-from datetime import datetime
 import xgboost as xgb
 from configs import get_timezone
 
@@ -11,22 +11,28 @@ get_timezone()
 with open('model.pkl', 'rb') as f:
     model = pickle.load(f)
 
-training_columns = pd.read_csv('data/training_columns.csv', header=None)[0].tolist()
-history = pd.read_csv('data/history.csv')
+training_columns: List[str] = pd.read_csv('data/training_columns.csv', header=None)[0].tolist()
+history: pd.DataFrame = pd.read_csv('data/history.csv')
 
 with open('data/top_brands.json') as f:
-    top_brands = json.load(f)
+    top_brands: List[str] = json.load(f)
 
 
-def prep_data(df):
+def prep_data(df: pd.DataFrame) -> pd.DataFrame:
+    """Prepare raw input data for inference.
+
+    Applies the same transformations used during training:
+    - Groups rare brands into 'Other' using the saved top-brands list
+    - Aggregates to one row per (COD_MATERIAL, COD_CICLO)
+    - Attaches lag features from the last known historical values per material
+    - One-hot encodes categorical columns and aligns with the training feature set
+    """
     data = df.copy()
 
-    # Group rare brands using the same top brands from training
     data['DES_MARCA_MATERIAL'] = data['DES_MARCA_MATERIAL'].where(
         data['DES_MARCA_MATERIAL'].isin(top_brands), 'Other'
     )
 
-    # Aggregate to one row per (material, cycle)
     data = (
         data
         .groupby(['COD_MATERIAL', 'COD_CICLO'], as_index=False)
@@ -42,7 +48,6 @@ def prep_data(df):
         )
     )
 
-    # Attach lag features from last known historical values per material
     history_sorted = history.sort_values(['COD_MATERIAL', 'COD_CICLO'])
     for lag in [1, 2, 3]:
         lag_vals = (
@@ -53,19 +58,22 @@ def prep_data(df):
         )
         data = data.merge(lag_vals, on='COD_MATERIAL', how='left')
 
-    # Encode and align columns with training set
     data = pd.get_dummies(data, columns=['DES_CATEGORIA_MATERIAL', 'DES_MARCA_MATERIAL'], drop_first=True)
     data = data.reindex(columns=training_columns, fill_value=0)
 
     return data
 
 
-def predict_xgb(new_data):
-    # Collect (material, cycle) identifiers in the same order as prep_data produces
+def predict_xgb(new_data: pd.DataFrame) -> pd.DataFrame:
+    """Generate QT_VENDA predictions for the given input data.
+
+    Returns a DataFrame with COD_MATERIAL, COD_CICLO and Predicted_QT_VENDA,
+    and saves it to data/forecasted_values.xlsx.
+    """
     identifiers = (
-        new_data
-        .groupby(['COD_MATERIAL', 'COD_CICLO'], as_index=False)
-        .size()[['COD_MATERIAL', 'COD_CICLO']]
+        new_data[['COD_MATERIAL', 'COD_CICLO']]
+        .drop_duplicates()
+        .sort_values(['COD_MATERIAL', 'COD_CICLO'])
         .reset_index(drop=True)
     )
 
