@@ -12,14 +12,8 @@ def get_timezone():
     time.tzset()
     return True
     
-def get_threshold():
-    return int(202010)
-
 def get_target():
     return 'QT_VENDA'
 
 def get_time_variable():
     return 'COD_CICLO'
-
-def columns_to_drop():
-    return {'COD_MATERIAL'}

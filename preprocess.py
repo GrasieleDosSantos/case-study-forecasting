@@ -1,82 +1,117 @@
-import csv
+import json
 import numpy as np
 import pandas as pd
 from datetime import datetime
-from sklearn.model_selection import train_test_split
+from configs import get_timezone, get_path, get_target
 
-#from configs import get_data_path, get_timezone, get_threshold, get_target
-from configs import *
-#setting timezone
 get_timezone()
 
+LAGS = [1, 2, 3]
+TOP_N_BRANDS = 10
+TRAIN_QUANTILE = 0.8
+
+
 def get_dataset():
-    dataset = pd.read_csv(get_path())
-    return dataset
+    return pd.read_csv(get_path())
 
-def split_data_arima(df, threshold):
-    """ Uses a threshold to construct a mask when splitting a time ordered dataset """
-    msk = (df.index < threshold)
-    train = df[msk].copy()
-    test = df[~msk].copy()
-    return train, test
 
-def split_data_xgb(df, target):
-    """Usual split for feeding the xgboost algorithm"""
-    X_train, X_test, y_train, y_test = train_test_split(df.drop(target, axis=1), df[target], test_size=0.2, random_state=42)
-    return X_train, X_test, y_train, y_test
+def group_rare_brands(df, top_n=TOP_N_BRANDS):
+    top_brands = df['DES_MARCA_MATERIAL'].value_counts().nlargest(top_n).index.tolist()
+    df['DES_MARCA_MATERIAL'] = df['DES_MARCA_MATERIAL'].where(
+        df['DES_MARCA_MATERIAL'].isin(top_brands), 'Other'
+    )
+    return df, top_brands
+
 
 def handle_missing_values(df):
-    """ Drops a column if it has more than 40% of missing values and drops rows with null values """
     for col in df.columns:
-        if df[col].isna().sum()/len(df) > 0.4:
+        if df[col].isna().sum() / len(df) > 0.4:
             df.drop(col, axis=1, inplace=True)
-    df.dropna(inplace=True)        
+    df.dropna(inplace=True)
     return df
 
-def set_and_sort_data_index(df, time_var):
-    """ Sets the time variable as index and sort it """
-    df.set_index(time_var, inplace=True)
-    df.sort_index(inplace=True)
+
+def aggregate_by_material_cycle(df):
+    return (
+        df
+        .groupby(['COD_MATERIAL', 'COD_CICLO'], as_index=False)
+        .agg(
+            QT_VENDA=('QT_VENDA', 'sum'),
+            VL_PRECO=('VL_PRECO', 'mean'),
+            FLG_DATA=('FLG_DATA', 'first'),
+            FLG_CAMPANHA_MKT_A=('FLG_CAMPANHA_MKT_A', 'first'),
+            FLG_CAMPANHA_MKT_B=('FLG_CAMPANHA_MKT_B', 'first'),
+            FLG_CAMPANHA_MKT_C=('FLG_CAMPANHA_MKT_C', 'first'),
+            FLG_CAMPANHA_MKT_D=('FLG_CAMPANHA_MKT_D', 'first'),
+            DES_CATEGORIA_MATERIAL=('DES_CATEGORIA_MATERIAL', 'first'),
+            DES_MARCA_MATERIAL=('DES_MARCA_MATERIAL', 'first'),
+        )
+        .sort_values(['COD_MATERIAL', 'COD_CICLO'])
+    )
+
+
+def add_lag_features(df, lags=LAGS):
+    for lag in lags:
+        df[f'QT_VENDA_lag{lag}'] = df.groupby('COD_MATERIAL')['QT_VENDA'].shift(lag)
     return df
 
-def get_series(train, test, y):
-    """ Gets the time series values """
-    train = train.loc[:, y]
-    test =test.loc[:, y]
-    return train, test
+
+def encode_categoricals(df):
+    return pd.get_dummies(
+        df, columns=['DES_CATEGORIA_MATERIAL', 'DES_MARCA_MATERIAL'], drop_first=True
+    )
+
+
+def split_by_cycle(df, target, quantile=TRAIN_QUANTILE):
+    cutoff = df['COD_CICLO'].quantile(quantile, interpolation='lower')
+    train_mask = df['COD_CICLO'] <= cutoff
+    test_mask = df['COD_CICLO'] > cutoff
+    feature_cols = [c for c in df.columns if c != target]
+    X_train = df.loc[train_mask, feature_cols]
+    X_test = df.loc[test_mask, feature_cols]
+    y_train = df.loc[train_mask, target]
+    y_test = df.loc[test_mask, target]
+    return X_train, X_test, y_train, y_test, feature_cols
+
 
 def main():
-    
     print(f'Started preprocess step at {datetime.now().strftime("%H:%M:%S")}')
+
     df = get_dataset()
-    
-    print(f'Handling missing values')
+
+    print('Grouping rare brands')
+    df, top_brands = group_rare_brands(df)
+
+    print('Handling missing values')
     df = handle_missing_values(df)
-    
-    print("Encoding categorical variables")
-    df = pd.get_dummies(data=df, columns=['DES_CATEGORIA_MATERIAL','DES_MARCA_MATERIAL'], drop_first=True)
-    
-    # Split dataset into training and test sets
+
+    print('Aggregating by material and cycle')
+    df = aggregate_by_material_cycle(df)
+
+    print('Adding lag features')
+    df = add_lag_features(df)
+
+    print('Encoding categorical variables')
+    df = encode_categoricals(df)
+    df.dropna(inplace=True)
+
     target = get_target()
-    train, test, y_train, y_test = split_data_xgb(df, target)
+    X_train, X_test, y_train, y_test, feature_cols = split_by_cycle(df, target)
 
-    print(f'Train set with {len(train)} rows')
-    print(f'Test set with {len(test)} rows')
-    
-    print("Dropping unecessary columns")
-    cols_to_drop = columns_to_drop()
-    train = train.drop(cols_to_drop, axis=1)
-    test = test.drop(cols_to_drop, axis=1)
-    
-    # Save sets to csv
-    print(f'Saving sets to csv')
-    train.to_csv(f'data/train.csv', index=False, header=True, encoding='utf-8')
-    test.to_csv(f'data/test.csv', index=False, header=True, encoding='utf-8')
-    y_train.to_csv(f'data/y_train.csv', index=False, header=True, encoding='utf-8')
-    y_test.to_csv(f'data/y_test.csv', index=False, header=True, encoding='utf-8')
+    print(f'Train set: {len(X_train)} rows | Test set: {len(X_test)} rows')
 
-    print(f'Finished Preprocess step at {datetime.now().strftime("%H:%M:%S")}')
+    print('Saving datasets and metadata')
+    X_train.to_csv('data/train.csv', index=False)
+    X_test.to_csv('data/test.csv', index=False)
+    y_train.to_csv('data/y_train.csv', index=False)
+    y_test.to_csv('data/y_test.csv', index=False)
+    df[['COD_MATERIAL', 'COD_CICLO', 'QT_VENDA']].to_csv('data/history.csv', index=False)
+    pd.Series(feature_cols).to_csv('data/training_columns.csv', index=False, header=False)
+    with open('data/top_brands.json', 'w') as f:
+        json.dump(top_brands, f)
 
-if __name__ == "__main__":
+    print(f'Finished preprocess step at {datetime.now().strftime("%H:%M:%S")}')
 
+
+if __name__ == '__main__':
     main()
